@@ -1,7 +1,7 @@
 {
   "name": "biskvit-miniapp",
   "version": "1.0.0",
-  "description": "Telegram Mini App демо для Radjabov Mobile (оригинальные iPhone)",
+  "description": "Telegram Mini App кондитерской «Бисквит» (демо)",
   "scripts": {
     "dev": "vite",
     "build": "vite build",
@@ -21,7 +21,6 @@
     "@fontsource/inter": "^5.3.0",
     "@supabase/supabase-js": "^2.119.0",
     "grammy": "^1.46.0",
-    "lucide-react": "^1.84.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1"
   },

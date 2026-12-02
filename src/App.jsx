@@ -1,58 +1,32 @@
-import { useEffect, useMemo, useState } from 'react';
-import { initTelegram, applyChrome, currentScheme, onThemeChanged, haptic } from './tg.js';
-import { useBackButton } from './buttons.jsx';
-import { CITY_STORAGE_KEY } from './config.js';
-import { openWhatsApp } from './links.js';
-import { HomeScreen } from './home.jsx';
-import { TradeInEvalScreen, RepairScreen, ComplaintsScreen, FaqScreen } from './services.jsx';
+import { useEffect, useMemo, useState, useRef } from 'react';
+import { initTelegram, applyChrome, currentScheme, onThemeChanged, haptic, alert } from './tg.js';
+import { useMainButton, useBackButton, StubMainButton } from './buttons.jsx';
+import { loadCakes, sendOrder, uploadPhoto, compressImage } from './api.js';
 import {
-  loadCatalog,
-  formatMoney,
-  listedMinPrice,
-  listedOfferPrice,
-  isAvailableIn,
-  firstCityWithStock,
-  firstCityWithMemory,
-  hasSpecificAvailability,
-  defaultMemory,
-  memoryInCity,
-  cityById,
-  modelsInLine,
-} from './catalog.js';
+  WEIGHTS, CUSTOM_WEIGHTS, SLOTS, CATEGORIES, CUSTOM_MIN_DAYS, WISHES_MAX, NAME_MAX,
+  pickupDays, slotAvailable, price, money, readyLabel, cookHint, formatPhone, normalizePhone, cleanName, dayLabel,
+} from '../shared/rules.js';
 
-function WhatsAppIcon() {
-  return (
-    <svg className="wa-icon" width="20" height="20" viewBox="0 0 24 24" aria-hidden="true">
-      <path
-        fill="currentColor"
-        d="M12.04 2c-5.46 0-9.91 4.45-9.91 9.91 0 1.75.46 3.45 1.32 4.95L2.05 22l5.25-1.38c1.45.79 3.08 1.21 4.74 1.21 5.46 0 9.91-4.45 9.91-9.91 0-2.65-1.03-5.14-2.9-7.01A9.82 9.82 0 0 0 12.04 2m.01 1.67c2.2 0 4.26.86 5.82 2.42a8.23 8.23 0 0 1 2.41 5.83c0 4.54-3.7 8.23-8.24 8.23-1.48 0-2.93-.39-4.19-1.15l-.3-.17-3.12.82.83-3.04-.2-.32a8.2 8.2 0 0 1-1.26-4.38c0-4.54 3.7-8.24 8.25-8.24m-4.7 4.47c-.15 0-.4.06-.6.28-.21.23-.8.78-.8 1.89s.82 2.19.93 2.34c.11.15 1.58 2.52 3.9 3.43 1.93.76 2.32.61 2.75.57.42-.04 1.37-.56 1.56-1.1.19-.54.19-1 .13-1.1-.06-.1-.23-.16-.48-.28-.25-.12-1.47-.73-1.7-.81-.23-.08-.39-.12-.56.12-.17.23-.64.81-.79.97-.15.17-.29.19-.54.06-.25-.12-1.05-.39-2-1.23-.74-.66-1.24-1.47-1.38-1.72-.15-.25-.02-.38.11-.51.11-.11.25-.29.37-.43.12-.15.17-.25.25-.41.08-.17.04-.31-.02-.43-.06-.12-.55-1.34-.76-1.84-.2-.48-.4-.41-.56-.42z"
-      />
-    </svg>
-  );
-}
+const ADDRESS = import.meta.env.VITE_SHOP_ADDRESS || 'Астана, ул. Кенесары 40';
+const wLabel = (cake, w) => (cake && !cake.sold_by_weight ? '1 шт' : `${w} кг`);
 
-function Chevron() {
-  return (
-    <svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true" className="chevron">
-      <path fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" d="M9 6l6 6-6 6" />
-    </svg>
-  );
+function useNow() {
+  const [now, setNow] = useState(Date.now());
+  useEffect(() => {
+    const t = setInterval(() => setNow(Date.now()), 60000);
+    return () => clearInterval(t);
+  }, []);
+  return now;
 }
 
 export default function App() {
   const [scheme, setScheme] = useState(currentScheme);
-  const [catalog, setCatalog] = useState(null);
+  const [cakes, setCakes] = useState(null);
   const [loadError, setLoadError] = useState(null);
-  const [cityId, setCityId] = useState(() => {
-    try {
-      return localStorage.getItem(CITY_STORAGE_KEY);
-    } catch {
-      return null;
-    }
-  });
-  const [screen, setScreen] = useState({ name: 'home' });
-  const [citySheet, setCitySheet] = useState(false);
-  const [lineId, setLineId] = useState(null);
+  const [tab, setTab] = useState('catalog');
+  const [filter, setFilter] = useState('Все');
+  const [screen, setScreen] = useState({ name: 'catalog' });
+  const scrollPos = useRef(0);
 
   useEffect(() => {
     initTelegram();
@@ -60,482 +34,488 @@ export default function App() {
   }, []);
   useEffect(() => applyChrome(scheme), [scheme]);
 
-  const reload = () => {
+  const fetchCakes = () => {
     setLoadError(null);
-    loadCatalog().then(
-      (data) => {
-        setCatalog(data);
-        setLineId((cur) => cur || data.lines[0]?.id);
-      },
-      (e) => setLoadError(e.message || 'Ошибка загрузки'),
-    );
+    loadCakes().then(setCakes, (e) => setLoadError(e.message));
   };
-  useEffect(reload, []);
+  useEffect(fetchCakes, []);
 
-  const pickCity = (id) => {
-    try {
-      localStorage.setItem(CITY_STORAGE_KEY, id);
-    } catch {}
-    setCityId(id);
-    setCitySheet(false);
-    haptic('select');
+  const go = (next) => {
+    if (screen.name === 'catalog') scrollPos.current = window.scrollY;
+    setScreen(next);
+    requestAnimationFrame(() => window.scrollTo(0, next.name === 'catalog' ? scrollPos.current : 0));
   };
 
-  if (loadError) {
-    return (
-      <div className="page status">
-        <p>{loadError}</p>
-        <button className="btn" type="button" onClick={reload}>
-          Повторить
-        </button>
-      </div>
+  const cake = cakes?.find((c) => c.id === screen.cakeId);
+  let body;
+  if (screen.name === 'card' && cake)
+    body = (
+      <CakeScreen
+        key={cake.id}
+        scheme={scheme}
+        cake={cake}
+        cakes={cakes}
+        initialWeight={screen.weight}
+        onBack={() => go({ name: 'catalog' })}
+        onOpen={(id) => go({ name: 'card', cakeId: id })}
+        onOrder={(weight) => go({ name: 'order', cakeId: cake.id, weight })}
+      />
     );
-  }
-  if (!catalog) {
-    return (
-      <div className="page status">
-        <p className="secondary">Загрузка…</p>
-      </div>
+  else if (screen.name === 'order' && cake)
+    body = (
+      <OrderScreen
+        scheme={scheme}
+        cake={cake}
+        weight={screen.weight}
+        onBack={() => go({ name: 'card', cakeId: cake.id, weight: screen.weight })}
+        onDone={(result) => go({ name: 'success', result })}
+      />
     );
-  }
-
-  const city = cityId ? cityById(catalog, cityId) : null;
-
-  if (!city) {
-    return <CityScreen catalog={catalog} onPick={pickCity} />;
-  }
-
-  if (screen.name === 'card') {
-    const model = catalog.models.find((m) => m.id === screen.modelId);
-    if (model) {
-      return (
-        <ProductScreen
-          catalog={catalog}
-          model={model}
-          city={city}
-          onBack={() => setScreen({ name: 'catalog' })}
-          onChangeCity={() => setCitySheet(true)}
-        />
-      );
-    }
-  }
-
-  const citySheetEl = citySheet ? (
-    <CitySheet
-      catalog={catalog}
-      currentId={city.id}
-      onPick={pickCity}
-      onClose={() => setCitySheet(false)}
-    />
-  ) : null;
-
-  if (screen.name === 'catalog') {
-    return (
-      <>
-        <CatalogScreen
-          catalog={catalog}
-          city={city}
-          lineId={lineId || catalog.lines[0].id}
-          onLine={setLineId}
-          onOpenCity={() => setCitySheet(true)}
-          onOpen={(model) => setScreen({ name: 'card', modelId: model.id })}
-          onBack={() => setScreen({ name: 'home' })}
-        />
-        {citySheetEl}
-      </>
+  else if (screen.name === 'success')
+    body = <SuccessScreen scheme={scheme} result={screen.result} onClose={() => { setTab('catalog'); go({ name: 'catalog' }); }} />;
+  else
+    body = (
+      <CatalogScreen
+        scheme={scheme}
+        cakes={cakes}
+        error={loadError}
+        retry={fetchCakes}
+        tab={tab}
+        setTab={setTab}
+        filter={filter}
+        setFilter={setFilter}
+        onOpen={(id) => go({ name: 'card', cakeId: id })}
+        onDone={(result) => go({ name: 'success', result })}
+      />
     );
-  }
-
-  if (screen.name === 'tradein') {
-    return <TradeInEvalScreen catalog={catalog} city={city} onBack={() => setScreen({ name: 'home' })} />;
-  }
-  if (screen.name === 'repair') {
-    return <RepairScreen catalog={catalog} city={city} onBack={() => setScreen({ name: 'home' })} />;
-  }
-  if (screen.name === 'faq') {
-    return <FaqScreen catalog={catalog} onBack={() => setScreen({ name: 'home' })} />;
-  }
-  if (screen.name === 'complaints') {
-    return <ComplaintsScreen city={city} onBack={() => setScreen({ name: 'home' })} />;
-  }
 
   return (
     <>
-      <HomeScreen
-        city={city}
-        onOpenCity={() => setCitySheet(true)}
-        onOpen={(name) => setScreen({ name })}
-      />
-      {citySheetEl}
+      <main className="app">{body}</main>
+      <StubMainButton />
     </>
   );
 }
 
-function CityScreen({ catalog, onPick }) {
+/* ---------- общие кусочки ---------- */
+function Chip({ active, disabled, onClick, children, size }) {
   return (
-    <div className="page city-page">
-      <h1 className="title">Выберите город</h1>
-      <p className="caption city-caption">Покажем цены и наличие в вашем магазине</p>
-      <CityList catalog={catalog} currentId={null} onPick={onPick} />
-    </div>
-  );
-}
-
-function CityList({ catalog, currentId, onPick }) {
-  return (
-    <div className="city-list">
-      {catalog.cities.map((c) => (
-        <button
-          key={c.id}
-          type="button"
-          className={`city-plate${c.id === currentId ? ' is-current' : ''}`}
-          onClick={() => onPick(c.id)}
-        >
-          <span className="city-plate-text">
-            <span className="city-plate-name">{c.name}</span>
-            <span className="city-plate-addr">{c.address}</span>
-          </span>
-          <Chevron />
-        </button>
-      ))}
-    </div>
-  );
-}
-
-function CitySheet({ catalog, currentId, onPick, onClose }) {
-  useBackButton(onClose);
-  return (
-    <div className="sheet-root" onClick={onClose}>
-      <div className="sheet" onClick={(e) => e.stopPropagation()} role="dialog" aria-label="Город">
-        <div className="sheet-handle" />
-        <h2 className="subtitle sheet-title">Город</h2>
-        <CityList catalog={catalog} currentId={currentId} onPick={onPick} />
-      </div>
-    </div>
-  );
-}
-
-function CatalogScreen({ catalog, city, lineId, onLine, onOpenCity, onOpen, onBack }) {
-  useBackButton(onBack);
-  const models = modelsInLine(catalog, lineId);
-  return (
-    <div className="page catalog-page">
-      <header className="header">
-        <div className="logo" role="img" aria-label="Radjabov Mobile" />
-        <button type="button" className="city-chip" onClick={onOpenCity}>
-          {city.name} ▾
-        </button>
-      </header>
-      <div className="line-row" role="tablist" aria-label="Линейки iPhone">
-        {catalog.lines.map((line) => (
-          <button
-            key={line.id}
-            type="button"
-            role="tab"
-            aria-selected={line.id === lineId}
-            className={`line-chip${line.id === lineId ? ' is-on' : ''}`}
-            onClick={() => {
-              haptic('select');
-              onLine(line.id);
-            }}
-          >
-            {line.label}
-          </button>
-        ))}
-      </div>
-      <div className="grid">
-        {models.map((model) => (
-          <ModelCard key={model.id} model={model} city={city} cities={catalog.cities} onOpen={onOpen} />
-        ))}
-      </div>
-    </div>
-  );
-}
-
-function PhonePlaceholder({ name }) {
-  return (
-    <div className="ph">
-      <svg className="ph-sil" viewBox="0 0 72 148" aria-hidden="true">
-        <path
-          fill="currentColor"
-          fillRule="evenodd"
-          d="M16 2h40c7.7 0 14 6.3 14 14v116c0 7.7-6.3 14-14 14H16c-7.7 0-14-6.3-14-14V16C2 8.3 8.3 2 16 2zm12 8h16c1.7 0 3 1.3 3 3s-1.3 3-3 3H28c-1.7 0-3-1.3-3-3s1.3-3 3-3z"
-        />
-      </svg>
-      <div className="ph-name">{name}</div>
-    </div>
-  );
-}
-
-function ModelVisual({ model, alt }) {
-  const src = model.photo;
-  if (src) return <img src={src} alt={alt || ''} />;
-  return <PhonePlaceholder name={model.name} />;
-}
-
-function ModelCard({ model, city, cities, onOpen }) {
-  const price = listedMinPrice(model, city.id);
-  const specific = hasSpecificAvailability(model);
-  const here = isAvailableIn(model, city.id);
-  const other = here ? null : firstCityWithStock(model, cities, city.id);
-  let avail = 'Уточнить наличие';
-  if (specific) avail = here ? 'В наличии' : other ? `Есть в ${other.inName || other.name}` : 'Нет в наличии';
-  return (
-    <button type="button" className="tile" onClick={() => onOpen(model)}>
-      <div className="tile-photo">
-        <ModelVisual model={model} />
-      </div>
-      <div className="tile-body">
-        <div className="tile-name">{model.name}</div>
-        <div className="tile-price">{price != null ? `от ${formatMoney(price)}` : 'Цена у менеджера'}</div>
-        <div className="tile-avail">{avail}</div>
-      </div>
+    <button
+      type="button"
+      className={`chip${size === 'lg' ? ' chip-lg' : ''}${active ? ' is-active' : ''}`}
+      disabled={disabled}
+      aria-pressed={!!active}
+      onClick={() => {
+        if (disabled) return;
+        haptic('select');
+        onClick?.();
+      }}
+    >
+      {children}
     </button>
   );
 }
 
-function ProductScreen({ catalog, model, city, onBack, onChangeCity }) {
-  const [memoryId, setMemoryId] = useState(() => defaultMemory(model, city.id)?.id);
-  const [colorId, setColorId] = useState(() => model.colors[0]?.id);
-  const [sim, setSim] = useState(() => model.sim?.[0] || 'sim');
-  const [tradeIn, setTradeIn] = useState(false);
+const Badge = ({ days }) => <span className={`badge ${days ? 'badge-wait' : 'badge-ok'}`}>{readyLabel(days)}</span>;
 
-  useEffect(() => {
-    setMemoryId(defaultMemory(model, city.id)?.id);
-    setColorId(model.colors[0]?.id);
-    setSim(model.sim?.[0] || 'sim');
-  }, [model, city.id]);
+const Img = ({ src, alt, className, eager }) => (
+  <img className={className} src={src} alt={alt} loading={eager ? 'eager' : 'lazy'} decoding="async" width="800" height="800" />
+);
 
-  const memory = model.memories.find((m) => m.id === memoryId) || defaultMemory(model, city.id);
-  const color = model.colors.find((c) => c.id === colorId) || model.colors[0];
-  const offer = memoryInCity(memory, city.id);
-  const available = !!offer?.available;
-  const other = available ? null : firstCityWithMemory(memory, catalog.cities, city.id);
-  const price = listedOfferPrice(offer);
-  const specific = hasSpecificAvailability(model);
-  const photoSrc = color?.photo || model.photo;
-
-  const tint = color && !color.plain;
-  const photoStyle = {
-    '--body-color': color?.hex || '#272B35',
-    backgroundColor: tint
-      ? `color-mix(in srgb, var(--body-color) var(--tint), var(--photo-plain))`
-      : 'var(--photo-plain)',
-  };
-
-  const buyText = useMemo(() => {
-    const bits = [`Здравствуйте! Хочу ${model.name}`];
-    if (memory) bits[0] += `, ${memory.label}`;
-    if ((model.sim || []).length > 1) bits[0] += `, ${sim === 'esim' ? 'eSIM' : 'SIM'}`;
-    if (color) bits[0] += `, ${color.name}`;
-    bits[0] += `, ${city.name}`;
-    return bits[0];
-  }, [model, memory, sim, color, city]);
-
-  const onBuy = () => {
-    haptic('success');
-    openWhatsApp(buyText);
-  };
-
-  const closeTrade = () => setTradeIn(false);
-  useBackButton(tradeIn ? closeTrade : onBack);
-
+function Field({ label, hint, children }) {
   return (
-    <div className="page product-page">
-      <div className="product-scroll">
-        <div className="photo-block" style={photoStyle}>
-          {photoSrc ? (
-            <img src={photoSrc} alt={model.name} />
-          ) : (
-            <PhonePlaceholder name={model.name} />
-          )}
+    <section className="field">
+      <div className="field-head">
+        <span>{label}</span>
+        {hint && <span className="field-hint">{hint}</span>}
+      </div>
+      {children}
+    </section>
+  );
+}
+
+/* ---------- Каталог ---------- */
+function CatalogScreen({ scheme, cakes, error, retry, tab, setTab, filter, setFilter, onOpen, onDone }) {
+  const list = useMemo(() => (cakes || []).filter((c) => filter === 'Все' || c.category === filter), [cakes, filter]);
+  return (
+    <div className="screen">
+      <header className="shop">
+        <div className="logo" aria-hidden>Б</div>
+        <div>
+          <div className="shop-name">Бисквит</div>
+          <div className="shop-sub">Астана · самовывоз</div>
         </div>
-        <div className="product-body">
-          <h1 className="product-name">{model.name}</h1>
-          <div className={`product-price${price == null ? ' is-ask' : ''}`}>
-            {price != null ? formatMoney(price) : 'Цена у менеджера'}
-          </div>
-          {price == null && <div className="price-hint">Здесь может быть ваш прайс</div>}
-          <button type="button" className="trade-link" onClick={() => setTradeIn(true)}>
-            Trade-In
+      </header>
+      <nav className="tabs" role="tablist">
+        {[['catalog', 'Каталог'], ['custom', 'Торт на заказ']].map(([k, t]) => (
+          <button key={k} role="tab" aria-selected={tab === k} className={`tab${tab === k ? ' is-active' : ''}`} onClick={() => setTab(k)}>
+            {t}
           </button>
-
-          <div className="block">
-            <div className="chip-row">
-              {model.memories.map((m) => {
-                const cell = memoryInCity(m, city.id);
-                const off = !cell?.available;
-                return (
-                  <button
-                    key={m.id}
-                    type="button"
-                    disabled={off}
-                    className={`mem-chip${m.id === memory?.id ? ' is-on' : ''}${off ? ' is-off' : ''}`}
-                    onClick={() => {
-                      haptic('select');
-                      setMemoryId(m.id);
-                    }}
-                  >
-                    {m.label}
-                  </button>
-                );
-              })}
-            </div>
+        ))}
+      </nav>
+      {tab === 'catalog' ? (
+        <>
+          <CatalogMainButton scheme={scheme} />
+          <div className="chips-scroll">
+            {['Все', ...CATEGORIES].map((c) => (
+              <Chip key={c} active={filter === c} onClick={() => setFilter(c)}>
+                {c}
+              </Chip>
+            ))}
           </div>
-
-          {(model.sim || []).length > 1 && (
-            <div className="block">
-              <div className="chip-row">
-                {model.sim.map((s) => (
-                  <button
-                    key={s}
-                    type="button"
-                    className={`mem-chip${sim === s ? ' is-on' : ''}`}
-                    onClick={() => {
-                      haptic('select');
-                      setSim(s);
-                    }}
-                  >
-                    {s === 'esim' ? 'eSIM' : 'SIM'}
-                  </button>
-                ))}
-              </div>
+          {error ? (
+            <div className="empty">
+              {error}
+              <button className="link" onClick={retry}>Повторить</button>
             </div>
-          )}
-
-          <div className="block">
-            <div className="color-row">
-              {model.colors.map((c) => (
-                <button
-                  key={c.id}
-                  type="button"
-                  className={`color-dot-wrap${c.id === color?.id ? ' is-on' : ''}`}
-                  aria-label={c.name}
-                  onClick={() => {
-                    haptic('select');
-                    setColorId(c.id);
-                  }}
-                >
-                  <span className="color-dot" style={{ background: c.hex }} />
+          ) : !cakes ? (
+            <div className="grid">{Array.from({ length: 4 }, (_, i) => <div key={i} className="tile skeleton" />)}</div>
+          ) : list.length ? (
+            <div className="grid">
+              {list.map((c, i) => (
+                <button key={c.id} className="tile" onClick={() => onOpen(c.id)}>
+                  <Img className="tile-photo" src={c.photo_url} alt={c.name} eager={i < 4} />
+                  <div className="tile-body">
+                    <div className="tile-name">{c.name}</div>
+                    <div className="tile-price">{money(c.price)}</div>
+                    <Badge days={c.ready_days} />
+                  </div>
                 </button>
               ))}
             </div>
-            {color && <div className="color-name">{color.name}</div>}
-          </div>
-
-          <div className={`avail-line${specific && available ? ' is-yes' : ' is-no'}`}>
-            <span className="avail-dot" />
-            {specific
-              ? available
-                ? `В наличии в ${city.inName || city.name}`
-                : other
-                  ? `Нет в ${city.inName || city.name}, есть в ${other.inName || other.name}`
-                  : `Нет в ${city.inName || city.name}`
-              : 'Уточнить наличие'}
-          </div>
-        </div>
-      </div>
-
-      <div className="buy-bar">
-        <button type="button" className="btn buy-btn" onClick={onBuy}>
-          <WhatsAppIcon />
-          Купить в WhatsApp
-        </button>
-      </div>
-
-      {tradeIn && (
-        <TradeInSheet
-          model={model}
-          memory={memory}
-          color={color}
-          city={city}
-          onClose={closeTrade}
-        />
+          ) : (
+            <div className="empty">В этой категории пока пусто</div>
+          )}
+        </>
+      ) : (
+        <CustomForm scheme={scheme} onDone={onDone} />
       )}
     </div>
   );
 }
 
-const TRADE_MODELS = [
-  'iPhone 11',
-  'iPhone 12',
-  'iPhone 13',
-  'iPhone 13 Pro',
-  'iPhone 14',
-  'iPhone 14 Pro',
-  'iPhone 15',
-  'iPhone 15 Pro',
-  'iPhone 16',
-  'iPhone 16 Pro',
-  'iPhone 17',
-  'iPhone 17 Pro',
-];
-const TRADE_MEM = ['64 ГБ', '128 ГБ', '256 ГБ', '512 ГБ', '1 ТБ'];
-const TRADE_COND = ['Отличное', 'Хорошее', 'Есть дефекты'];
+function CatalogMainButton({ scheme }) {
+  useMainButton({ text: '', visible: false, scheme });
+  return null;
+}
 
-function TradeInSheet({ model, memory, color, city, onClose }) {
-  const [ownModel, setOwnModel] = useState('');
-  const [ownMem, setOwnMem] = useState('');
-  const [cond, setCond] = useState('');
-  const ready = ownModel && ownMem && cond;
+/* ---------- Карточка торта ---------- */
+function CakeScreen({ scheme, cake, cakes, initialWeight, onBack, onOpen, onOrder }) {
+  const [weight, setWeight] = useState(cake.sold_by_weight ? initialWeight || 1 : null);
+  const sum = price(cake, weight ?? 1);
+  const similar = cakes.filter((c) => c.category === cake.category && c.id !== cake.id);
+  useBackButton(onBack);
+  useMainButton({ text: `Заказать · ${money(sum)}`, scheme, onClick: () => onOrder(weight) });
 
-  const send = () => {
-    if (!ready) return;
-    const looking = [model.name, memory?.label, color?.name, city.name].filter(Boolean).join(', ');
-    const text = `Здравствуйте! Хочу сдать в Trade-In: ${ownModel}, ${ownMem}, состояние: ${cond}. Интересует ${looking}`;
-    haptic('success');
-    openWhatsApp(text);
+  return (
+    <div className="screen">
+      <div className="hero">
+        <Img className="hero-photo" src={cake.photo_url} alt={cake.name} eager />
+        <span className="hero-cat">{cake.category}</span>
+      </div>
+      <h1 className="title">{cake.name}</h1>
+      <div className="price-row">
+        <span className="price-big">{money(sum)}</span>
+        <Badge days={cake.ready_days} />
+      </div>
+      {cake.description && <p className="desc">{cake.description}</p>}
+      {cake.sold_by_weight ? (
+        <Field label="Вес">
+          <div className="chips-wrap">
+            {WEIGHTS.map((w) => (
+              <Chip key={w} size="lg" active={weight === w} onClick={() => setWeight(w)}>
+                {w} кг
+              </Chip>
+            ))}
+          </div>
+        </Field>
+      ) : (
+        <p className="note">Продаётся целиком, одна цена</p>
+      )}
+      {similar.length > 0 && (
+        <>
+          <h2 className="h2">Похожие</h2>
+          <div className="similar">
+            {similar.map((c) => (
+              <button key={c.id} className="mini" onClick={() => onOpen(c.id)}>
+                <Img className="mini-photo" src={c.photo_url} alt={c.name} />
+                <span className="mini-name">{c.name}</span>
+                <span className="mini-price">{money(c.price)}</span>
+              </button>
+            ))}
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+
+/* ---------- День, время, имя, телефон ---------- */
+function usePickup(minDays) {
+  const now = useNow();
+  const [date, setDate] = useState(null);
+  const [slot, setSlot] = useState(null);
+  const [name, setName] = useState('');
+  const [phone, setPhone] = useState('');
+  const days = pickupDays(minDays, now);
+  const day = days.find((d) => d.key === date);
+  // выбранный день или время стали недоступны (прошло время) — сбрасываем
+  useEffect(() => {
+    if (date && (!day || day.disabled)) setDate(null);
+    else if (slot && day && !slotAvailable(slot, day.offset, now)) setSlot(null);
+  }, [date, slot, now]);
+  const valid = !!(day && !day.disabled && slot && slotAvailable(slot, day.offset, now) && cleanName(name) && normalizePhone(phone));
+  return { now, days, day, date, setDate, slot, setSlot, name, setName, phone, setPhone, valid };
+}
+
+function PickupFields({ p, hint }) {
+  return (
+    <>
+      <Field label="День самовывоза" hint={hint}>
+        <div className="chips-scroll chips-days">
+          {p.days.map((d) => (
+            <Chip key={d.key} active={p.date === d.key} disabled={d.disabled} onClick={() => p.setDate(d.key)}>
+              {d.label}
+            </Chip>
+          ))}
+        </div>
+      </Field>
+      <Field label="Время">
+        <div className="chips-wrap">
+          {SLOTS.map((s) => (
+            <Chip
+              key={s}
+              size="lg"
+              active={p.slot === s}
+              disabled={p.day ? !slotAvailable(s, p.day.offset, p.now) : false}
+              onClick={() => p.setSlot(s)}
+            >
+              {s}
+            </Chip>
+          ))}
+        </div>
+      </Field>
+      <Field label="Имя">
+        <input
+          className="input"
+          value={p.name}
+          maxLength={NAME_MAX}
+          autoComplete="off"
+          placeholder="Как к вам обращаться"
+          onChange={(e) => p.setName(e.target.value)}
+        />
+      </Field>
+      <Field label="Телефон">
+        <input
+          className="input"
+          type="tel"
+          inputMode="tel"
+          autoComplete="off"
+          value={p.phone}
+          placeholder="+7 7__ ___ __ __"
+          onChange={(e) => p.setPhone(formatPhone(e.target.value))}
+        />
+      </Field>
+    </>
+  );
+}
+
+function useSubmit(onDone) {
+  const [busy, setBusy] = useState(false);
+  const submit = async (body, summary) => {
+    if (busy) return;
+    setBusy(true);
+    try {
+      const res = await sendOrder(body);
+      haptic('success');
+      onDone({ ...summary, id: res.id, price: res.price ?? summary.price, address: res.address || ADDRESS });
+    } catch (e) {
+      haptic('error');
+      alert(e.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return [busy, submit];
+}
+
+const blurActive = () => document.activeElement?.blur?.();
+
+/* ---------- Оформление ---------- */
+function OrderScreen({ scheme, cake, weight, onBack, onDone }) {
+  const p = usePickup(cake.ready_days || 0);
+  const [wishes, setWishes] = useState('');
+  const sum = price(cake, weight ?? 1);
+  const [busy, submit] = useSubmit(onDone);
+  useBackButton(busy ? null : onBack);
+  useMainButton({
+    text: 'Отправить заявку',
+    scheme,
+    enabled: p.valid,
+    progress: busy,
+    onClick: () => {
+      if (!p.valid) return;
+      blurActive();
+      submit(
+        { type: 'ready', cakeId: cake.id, weight, date: p.date, slot: p.slot, name: p.name, phone: p.phone, wishes },
+        { cake: cake.name, weight: wLabel(cake, weight), when: `${dayLabel(p.date)} · ${p.slot}`, price: sum }
+      );
+    },
+  });
+
+  return (
+    <div className="screen">
+      <h1 className="screen-title">Оформление</h1>
+      <div className="summary">
+        <Img className="summary-photo" src={cake.photo_url} alt="" eager />
+        <div>
+          <div className="summary-name">{cake.name}</div>
+          <div className="summary-sub">
+            {wLabel(cake, weight)} · {money(sum)}
+          </div>
+        </div>
+      </div>
+      <PickupFields p={p} hint={cake.ready_days ? cookHint(cake.ready_days) : null} />
+      <Field label="Пожелания">
+        <textarea
+          className="input textarea"
+          value={wishes}
+          maxLength={WISHES_MAX}
+          placeholder="Надпись на торте, аллергии…"
+          onChange={(e) => setWishes(e.target.value)}
+        />
+      </Field>
+      <div className="total">
+        <span>Итого</span>
+        <b>{money(sum)}</b>
+      </div>
+    </div>
+  );
+}
+
+/* ---------- Торт на заказ ---------- */
+function CustomForm({ scheme, onDone }) {
+  const p = usePickup(CUSTOM_MIN_DAYS);
+  const [text, setText] = useState('');
+  const [weight, setWeight] = useState(null);
+  const [photo, setPhoto] = useState(null); // { url, path, loading }
+  const [busy, submit] = useSubmit(onDone);
+  const fileRef = useRef();
+  const valid = p.valid && text.trim().length > 0 && weight && !photo?.loading;
+
+  useMainButton({
+    text: 'Отправить заявку',
+    scheme,
+    enabled: !!valid,
+    progress: busy,
+    onClick: () => {
+      if (!valid) return;
+      blurActive();
+      submit(
+        { type: 'custom', wishes: text, weight, date: p.date, slot: p.slot, name: p.name, phone: p.phone, photoPath: photo?.path || null },
+        { cake: 'Торт на заказ', weight: `${weight} кг`, when: `${dayLabel(p.date)} · ${p.slot}`, price: null }
+      );
+    },
+  });
+
+  const pick = async (e) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    if (!file.type.startsWith('image/')) return alert('Нужна картинка');
+    const url = URL.createObjectURL(file);
+    setPhoto({ url, loading: true });
+    try {
+      const blob = await compressImage(file);
+      const { path } = await uploadPhoto(blob);
+      setPhoto({ url, path });
+    } catch (err) {
+      setPhoto(null);
+      alert(err.message || 'Не получилось загрузить фото');
+    }
   };
 
   return (
-    <div className="sheet-root" onClick={onClose}>
-      <div className="sheet" onClick={(e) => e.stopPropagation()} role="dialog" aria-label="Trade-In">
-        <div className="sheet-handle" />
-        <h2 className="subtitle sheet-title">Trade-In</h2>
-        <p className="caption sheet-cap">Модель, которую сдаёте</p>
-        <div className="chip-row wrap">
-          {TRADE_MODELS.map((m) => (
-            <button
-              key={m}
-              type="button"
-              className={`mem-chip${ownModel === m ? ' is-on' : ''}`}
-              onClick={() => setOwnModel(m)}
-            >
-              {m}
-            </button>
+    <div className="custom">
+      <p className="custom-lead">Опишите торт мечты — кондитер посчитает цену и свяжется с вами.</p>
+      <Field label="Описание" hint={`${text.length}/${WISHES_MAX}`}>
+        <textarea
+          className="input textarea textarea-lg"
+          value={text}
+          maxLength={WISHES_MAX}
+          placeholder="Начинка, цвет, декор, надпись…"
+          onChange={(e) => setText(e.target.value)}
+        />
+      </Field>
+      <Field label="Фото-пример" hint="необязательно">
+        <input ref={fileRef} type="file" accept="image/*" hidden onChange={pick} />
+        {photo ? (
+          <div className="ref">
+            <img src={photo.url} alt="Фото-пример" />
+            {photo.loading ? (
+              <span className="ref-state">Загружаем…</span>
+            ) : (
+              <button type="button" className="ref-del" aria-label="Убрать фото" onClick={() => setPhoto(null)}>
+                ✕
+              </button>
+            )}
+          </div>
+        ) : (
+          <button type="button" className="ref-add" onClick={() => fileRef.current.click()}>
+            <span className="ref-plus">+</span> Добавить фото
+          </button>
+        )}
+      </Field>
+      <Field label="Вес">
+        <div className="chips-wrap">
+          {CUSTOM_WEIGHTS.map((w) => (
+            <Chip key={w} size="lg" active={weight === w} onClick={() => setWeight(w)}>
+              {w} кг
+            </Chip>
           ))}
         </div>
-        <p className="caption sheet-cap">Память</p>
-        <div className="chip-row wrap">
-          {TRADE_MEM.map((m) => (
-            <button
-              key={m}
-              type="button"
-              className={`mem-chip${ownMem === m ? ' is-on' : ''}`}
-              onClick={() => setOwnMem(m)}
-            >
-              {m}
-            </button>
-          ))}
-        </div>
-        <p className="caption sheet-cap">Состояние</p>
-        <div className="chip-row wrap">
-          {TRADE_COND.map((m) => (
-            <button
-              key={m}
-              type="button"
-              className={`mem-chip${cond === m ? ' is-on' : ''}`}
-              onClick={() => setCond(m)}
-            >
-              {m}
-            </button>
-          ))}
-        </div>
-        <button type="button" className="btn buy-btn sheet-btn" disabled={!ready} onClick={send}>
-          <WhatsAppIcon />
-          Отправить в WhatsApp
-        </button>
+      </Field>
+      <PickupFields p={p} hint="Готовим от 2 дней" />
+      <div className="total">
+        <span>Итого</span>
+        <b className="total-soft">Цену подтвердит кондитер</b>
       </div>
+    </div>
+  );
+}
+
+/* ---------- Заявка отправлена ---------- */
+function SuccessScreen({ scheme, result, onClose }) {
+  useMainButton({ text: 'Вернуться в каталог', scheme, onClick: onClose });
+  const rows = [
+    ['Торт', result.cake],
+    ['Вес', result.weight],
+    ['Когда', result.when],
+    ['Адрес', result.address],
+    ['Сумма', result.price ? money(result.price) : 'уточнит кондитер'],
+  ];
+  return (
+    <div className="screen success">
+      <div className="check" aria-hidden>
+        <svg viewBox="0 0 24 24" width="30" height="30">
+          <path d="M5 12.5l4.2 4.2L19 7" fill="none" stroke="#6FCF97" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" />
+        </svg>
+      </div>
+      <h1 className="success-title">Заявка отправлена</h1>
+      <div className="success-num">№ {result.id}</div>
+      <div className="receipt">
+        {rows.map(([k, v]) => (
+          <div key={k} className="receipt-row">
+            <span>{k}</span>
+            <b>{v}</b>
+          </div>
+        ))}
+      </div>
+      <p className="success-note">
+        Кондитер свяжется с вами для подтверждения.
+        <br />
+        Статус заказа придёт сообщением в чат
+      </p>
     </div>
   );
 }

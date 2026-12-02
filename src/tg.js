@@ -1,5 +1,5 @@
-// Wrapper around Telegram.WebApp. Outside Telegram (browser, screenshots):
-// theme comes from ?theme=light|dark or prefers-color-scheme.
+// Обёртка над Telegram.WebApp. Вне Telegram (браузер, скриншоты) включается заглушка:
+// MainButton рисуется в странице, тема берётся из ?theme=light|dark.
 const real = window.Telegram?.WebApp;
 export const inTelegram = !!(real && real.initData);
 export const tg = real || {};
@@ -7,15 +7,15 @@ export const tg = real || {};
 const query = new URLSearchParams(location.search);
 
 export const PALETTE = {
-  dark: { bg: '#16181D', main: '#F2F2F4', mainText: '#16181D', mainOff: '#2A2E36', mainOffText: '#9A9CA3' },
-  light: { bg: '#FFFFFF', main: '#272B35', mainText: '#FFFFFF', mainOff: '#E3E3E6', mainOffText: '#747474' },
+  dark: { bg: '#0E0E10', main: '#D9A066', mainText: '#1A1208', mainOff: '#3A3020', mainOffText: '#8E7A5C' },
+  light: { bg: '#F4F2EE', main: '#1C1C1E', mainText: '#FFFFFF', mainOff: '#D8D4CE', mainOffText: '#8E8E93' },
 };
 
 export function currentScheme() {
   const q = query.get('theme');
   if (q === 'light' || q === 'dark') return q;
   if (inTelegram) return tg.colorScheme === 'light' ? 'light' : 'dark';
-  return window.matchMedia?.('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+  return window.matchMedia?.('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
 }
 
 export function initTelegram() {
@@ -24,8 +24,6 @@ export function initTelegram() {
     tg.ready();
     tg.expand();
     tg.disableVerticalSwipes?.();
-    tg.MainButton?.hide?.();
-    tg.SecondaryButton?.hide?.();
   } catch {}
 }
 
@@ -33,7 +31,6 @@ export function applyChrome(scheme) {
   const bg = PALETTE[scheme].bg;
   document.documentElement.dataset.theme = scheme;
   document.documentElement.style.background = bg;
-  document.body.style.background = bg;
   if (!inTelegram) return;
   try {
     tg.setHeaderColor?.(bg);
@@ -43,18 +40,10 @@ export function applyChrome(scheme) {
 }
 
 export function onThemeChanged(cb) {
-  const q = query.get('theme');
-  if (q === 'light' || q === 'dark') return () => {};
-  if (inTelegram) {
-    const h = () => cb(currentScheme());
-    tg.onEvent('themeChanged', h);
-    return () => tg.offEvent('themeChanged', h);
-  }
-  const mq = window.matchMedia?.('(prefers-color-scheme: dark)');
-  if (!mq?.addEventListener) return () => {};
+  if (!inTelegram) return () => {};
   const h = () => cb(currentScheme());
-  mq.addEventListener('change', h);
-  return () => mq.removeEventListener('change', h);
+  tg.onEvent('themeChanged', h);
+  return () => tg.offEvent('themeChanged', h);
 }
 
 export const initData = () => (inTelegram ? tg.initData : '');
@@ -74,24 +63,4 @@ export function alert(msg) {
     } catch {}
   }
   window.alert(msg);
-}
-
-export function openLink(url) {
-  if (inTelegram && tg.openLink) {
-    try {
-      tg.openLink(url);
-      return;
-    } catch {}
-  }
-  window.open(url, '_blank', 'noopener,noreferrer');
-}
-
-export function openTelegramLink(url) {
-  if (inTelegram && tg.openTelegramLink) {
-    try {
-      tg.openTelegramLink(url);
-      return;
-    } catch {}
-  }
-  window.open(url, '_blank', 'noopener,noreferrer');
 }
