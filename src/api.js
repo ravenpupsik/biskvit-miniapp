@@ -1,15 +1,9 @@
 import { initData } from './tg.js';
 
-const SB_URL = import.meta.env.VITE_SUPABASE_URL;
-const SB_KEY = import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY;
-
-// Каталог читаем прямо из Supabase публичным ключом (RLS отдаёт только не скрытые торты)
-export async function loadCakes() {
-  const cols = 'id,name,description,price,category,ready_days,sold_by_weight,photo_url,sort';
-  const r = await fetch(`${SB_URL}/rest/v1/cakes?select=${cols}&order=sort.asc,id.asc`, {
-    headers: { apikey: SB_KEY, Authorization: `Bearer ${SB_KEY}` },
-  });
-  if (!r.ok) throw new Error('Не удалось загрузить каталог');
+// Каталог, закрытые дни/интервалы и данные кондитерской: { cakes, blocks, shop }
+export async function loadCatalog() {
+  const r = await fetch('/api/catalog').catch(() => null);
+  if (!r?.ok) throw new Error('Не удалось загрузить каталог');
   return r.json();
 }
 

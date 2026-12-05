@@ -1,6 +1,7 @@
 import { json, methodNotAllowed, shop } from './_lib/env.js';
+import { fullAddress } from '../shared/config.js';
 import { authorize } from './_lib/request.js';
-import { supabaseStore } from './_lib/store.js';
+import { getStore } from './_lib/store.js';
 import { submitOrder, BadRequest } from './_lib/order.js';
 
 export function GET() {
@@ -20,11 +21,12 @@ export async function POST(request) {
     const { order, notes } = await submitOrder({
       body,
       user: auth.user,
-      store: supabaseStore(),
+      store: getStore(),
       api: auth.api,
       adminId: process.env.ADMIN_ID,
+      shop: shop(),
     });
-    return json({ id: order.id, price: order.price, address: shop().address, notes });
+    return json({ id: order.id, price: order.price, address: fullAddress(shop()), notes });
   } catch (e) {
     if (e instanceof BadRequest) return json({ error: 'bad_request', message: e.message }, 400);
     console.error('order error', e);

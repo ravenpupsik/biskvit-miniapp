@@ -1,5 +1,8 @@
 import { describe, it, expect } from 'vitest';
-import { price, pickupDays, checkPickup, slotAvailable, normalizePhone, formatPhone, cleanName, dayOffset, readyLabel, money } from '../shared/rules.js';
+import {
+  price, pickupDays, checkPickup, slotAvailable, normalizePhone, formatPhone, cleanName, dayOffset, readyLabel, money,
+  isBlocked, activeSlots, unitPrice, calcLine,
+} from '../shared/rules.js';
 
 // 2026-11-09 10:30 по Астане (UTC+5) = 05:30 UTC
 const MORNING = Date.UTC(2026, 10, 9, 5, 30);
@@ -22,6 +25,9 @@ describe('цена', () => {
     expect(readyLabel(0)).toBe('В наличии');
     expect(readyLabel(2)).toBe('Под заказ · 2 дня');
     expect(readyLabel(5)).toBe('Под заказ · 5 дней');
+    expect(unitPrice({ price: 12500, sold_by_weight: true })).toBe('12 500 ₸ / кг');
+    expect(unitPrice({ price: 6500, sold_by_weight: false })).toBe('6 500 ₸');
+    expect(calcLine(12500, 1.5)).toBe('1,5 кг × 12 500 ₸ = 18 750 ₸');
   });
 });
 
@@ -31,20 +37,36 @@ describe('дни и интервалы (UTC+5)', () => {
     expect(d).toHaveLength(7);
     expect(d.map((x) => x.label).slice(0, 4)).toEqual(['Сегодня', 'Завтра', 'Ср 11', 'Чт 12']);
     expect(d[0].key).toBe('2026-11-09');
-    expect(d.every((x) => !x.disabled)).toBe(true);
   });
-  it('под заказ 2 дня: сегодня и завтра неактивны', () => {
+  it('под заказ 2 дня: список начинается с первого доступного дня', () => {
     const d = pickupDays(2, MORNING);
-    expect(d.slice(0, 3).map((x) => x.disabled)).toEqual([true, true, false]);
+    expect(d).toHaveLength(7);
+    expect(d[0]).toMatchObject({ key: '2026-11-11', label: 'Ср 11', offset: 2 });
+    expect(d.some((x) => x.label === 'Сегодня' || x.label === 'Завтра')).toBe(false);
     expect(checkPickup('2026-11-10', '12:00–14:00', 2, MORNING)).toMatch(/2 дня/);
     expect(checkPickup('2026-11-11', '12:00–14:00', 2, MORNING)).toBeNull();
+    expect(checkPickup('2026-11-17', '12:00–14:00', 2, MORNING)).toBeNull(); // последний день окна
   });
   it('прошедшие интервалы сегодня', () => {
     expect(slotAvailable('12:00–14:00', 0, MORNING)).toBe(true);
     expect(slotAvailable('18:00–20:00', 0, EVENING)).toBe(false);
     expect(slotAvailable('12:00–14:00', 1, EVENING)).toBe(true);
-    expect(pickupDays(0, EVENING)[0].disabled).toBe(true); // вечером «Сегодня» уже нельзя
+    expect(pickupDays(0, EVENING)[0].label).toBe('Завтра'); // вечером «Сегодня» уже нельзя — его нет в списке
     expect(checkPickup('2026-11-09', '18:00–20:00', 0, EVENING)).toMatch(/прошло/);
+  });
+  it('закрытые кондитером дни и интервалы', () => {
+    const blocks = [
+      { day: '2026-11-10', slot: '*' }, // выходной
+      { day: '*', slot: '18:00–20:00' }, // каждый день
+      { day: '2026-11-11', slot: '12:00–14:00' },
+    ];
+    expect(isBlocked(blocks, '2026-11-10', '14:00–16:00')).toBe(true);
+    expect(isBlocked(blocks, '2026-11-12', '18:00–20:00')).toBe(true);
+    expect(isBlocked(blocks, '2026-11-12', '12:00–14:00')).toBe(false);
+    expect(activeSlots(blocks)).not.toContain('18:00–20:00');
+    expect(pickupDays(0, MORNING, blocks).map((x) => x.key)).not.toContain('2026-11-10');
+    expect(checkPickup('2026-11-11', '12:00–14:00', 0, MORNING, blocks)).toMatch(/не принимает/);
+    expect(checkPickup('2026-11-11', '14:00–16:00', 0, MORNING, blocks)).toBeNull();
   });
   it('после полуночи по Астане «сегодня» уже 10-е', () => {
     expect(dayOffset('2026-11-10', AFTER_MIDNIGHT)).toBe(0);

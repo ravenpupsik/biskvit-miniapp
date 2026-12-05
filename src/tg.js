@@ -48,6 +48,32 @@ export function onThemeChanged(cb) {
 
 export const initData = () => (inTelegram ? tg.initData : '');
 
+export const tgUser = () => (inTelegram ? tg.initDataUnsafe?.user || null : null);
+
+export const canRequestContact = () => inTelegram && typeof tg.requestContact === 'function';
+
+// Телефон из Telegram: спрашиваем разрешение поделиться контактом.
+// null — отказался или старый клиент не вернул номер (тогда номер вводят вручную).
+export function requestPhone() {
+  if (!canRequestContact()) return Promise.resolve(null);
+  return new Promise((resolve) => {
+    try {
+      tg.requestContact((ok, res) => resolve(ok ? res?.responseUnsafe?.contact?.phone_number || null : null));
+    } catch {
+      resolve(null);
+    }
+  });
+}
+
+export function openLink(url) {
+  if (inTelegram && tg.openLink) {
+    try {
+      return tg.openLink(url);
+    } catch {}
+  }
+  window.open(url, '_blank', 'noopener');
+}
+
 export function haptic(kind = 'select') {
   if (!inTelegram) return;
   try {

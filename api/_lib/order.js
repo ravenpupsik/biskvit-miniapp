@@ -3,7 +3,7 @@ import {
   WEIGHTS, CUSTOM_WEIGHTS, CUSTOM_MIN_DAYS, WISHES_MAX,
   price as calcPrice, checkPickup, normalizePhone, cleanName,
 } from '../../shared/rules.js';
-import { adminText, adminKb, clientSentText } from './texts.js';
+import { adminText, adminKb, clientSentMessage } from './texts.js';
 
 export class BadRequest extends Error {}
 const bad = (m) => { throw new BadRequest(m); };
@@ -26,6 +26,7 @@ export async function buildOrder(body, user, store, now = Date.now()) {
     pickup_slot: body.slot,
     status: 'new',
   };
+  const blocks = await store.listBlocks();
 
   if (type === 'ready') {
     const id = Number(body.cakeId);
@@ -37,7 +38,7 @@ export async function buildOrder(body, user, store, now = Date.now()) {
       weight = Number(body.weight);
       if (!WEIGHTS.includes(weight)) bad('Выберите вес');
     }
-    const err = checkPickup(body.date, body.slot, cake.ready_days || 0, now);
+    const err = checkPickup(body.date, body.slot, cake.ready_days || 0, now, blocks);
     if (err) bad(err);
     return { ...base, cake_id: cake.id, cake_name: cake.name, weight, price: calcPrice(cake, weight ?? 1), photo_path: null };
   }
@@ -46,7 +47,7 @@ export async function buildOrder(body, user, store, now = Date.now()) {
   if (!wishesRaw) bad('Опишите торт');
   const weight = Number(body.weight);
   if (!CUSTOM_WEIGHTS.includes(weight)) bad('Выберите вес');
-  const err = checkPickup(body.date, body.slot, CUSTOM_MIN_DAYS, now);
+  const err = checkPickup(body.date, body.slot, CUSTOM_MIN_DAYS, now, blocks);
   if (err) bad(err);
   let photo_path = null;
   if (body.photoPath) {
@@ -58,7 +59,7 @@ export async function buildOrder(body, user, store, now = Date.now()) {
 }
 
 // Сохраняем и шлём кондитеру. Ошибка Telegram не теряет заявку.
-export async function submitOrder({ body, user, store, api, adminId, now }) {
+export async function submitOrder({ body, user, store, api, adminId, now, shop }) {
   const row = await buildOrder(body, user, store, now);
   const order = await store.insertOrder(row);
   const notes = [];
@@ -77,7 +78,8 @@ export async function submitOrder({ body, user, store, api, adminId, now }) {
     }
   } else notes.push('no_admin_id');
   try {
-    await api.sendMessage(user.id, clientSentText(order));
+    const msg = clientSentMessage(order, shop);
+    await api.sendMessage(user.id, msg.text, { reply_markup: msg.reply_markup });
   } catch (e) {
     notes.push('client_notify_failed');
   }

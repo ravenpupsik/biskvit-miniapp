@@ -44,7 +44,14 @@ export async function GET(request) {
   if (process.env.ADMIN_ID) {
     await step('admin_commands', () =>
       api.setMyCommands(
-        [...client, { command: 'orders', description: 'Заявки' }, { command: 'cakes', description: 'Скрыть или показать торты' }],
+        [
+          ...client,
+          { command: 'orders', description: 'Заявки' },
+          { command: 'catalog', description: 'Товары: цена, наличие, скрыть, удалить' },
+          { command: 'add', description: 'Добавить товар' },
+          { command: 'slots', description: 'Выходные и время самовывоза' },
+          { command: 'cancel', description: 'Прервать текущий шаг' },
+        ],
         { scope: { type: 'chat', chat_id: Number(process.env.ADMIN_ID) } }
       )
     );

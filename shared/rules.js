@@ -34,15 +34,31 @@ export function slotAvailable(slot, offset, now = Date.now()) {
   return t.getUTCHours() * 60 + t.getUTCMinutes() < slotStartHour(slot) * 60;
 }
 
-// дни для выбора: [{ key, label, offset, disabled }]
-export function pickupDays(minDays = 0, now = Date.now()) {
+// Закрытые кондитером дни и интервалы: [{ day, slot }], где day — 'YYYY-MM-DD' или '*' (каждый день),
+// slot — интервал из SLOTS или '*' (весь день).
+export function isBlocked(blocks, day, slot) {
+  return (blocks || []).some(
+    (b) => !(b.day === '*' && b.slot === '*') && (b.day === day || b.day === '*') && (b.slot === slot || b.slot === '*')
+  );
+}
+
+// интервалы, которые кондитер не выключил «на каждый день»
+export const activeSlots = (blocks) => SLOTS.filter((s) => !isBlocked(blocks, '*', s));
+
+export function slotOpen(slot, day, now = Date.now(), blocks = []) {
+  return slotAvailable(slot, day.offset, now) && !isBlocked(blocks, day.key, slot);
+}
+
+// Дни для выбора — только те, где есть свободный интервал: [{ key, label, offset }].
+// Окно — 7 дней начиная с первого возможного (для «Под заказ · 2 дня» — с послезавтра).
+export function pickupDays(minDays = 0, now = Date.now(), blocks = []) {
   const t = shopNow(now);
   const res = [];
-  for (let i = 0; i < DAYS_AHEAD; i++) {
+  for (let i = minDays; i < minDays + DAYS_AHEAD; i++) {
     const d = new Date(Date.UTC(t.getUTCFullYear(), t.getUTCMonth(), t.getUTCDate() + i));
     const label = i === 0 ? 'Сегодня' : i === 1 ? 'Завтра' : `${WD[d.getUTCDay()]} ${d.getUTCDate()}`;
-    const noSlotsToday = i === 0 && !SLOTS.some((s) => slotAvailable(s, 0, now));
-    res.push({ key: dateKey(d), label, offset: i, disabled: i < minDays || noSlotsToday });
+    const day = { key: dateKey(d), label, offset: i };
+    if (SLOTS.some((s) => slotOpen(s, day, now, blocks))) res.push(day);
   }
   return res;
 }
@@ -71,13 +87,14 @@ export function dayLabelFull(key) {
 }
 
 // проверка дня и интервала; возвращает текст ошибки или null
-export function checkPickup(date, slot, minDays = 0, now = Date.now()) {
+export function checkPickup(date, slot, minDays = 0, now = Date.now(), blocks = []) {
   const off = dayOffset(date, now);
   if (off === null) return 'Выберите день самовывоза';
   if (off < minDays) return minDays >= 2 ? `Этот торт готовим ${minDays} дня, выберите день позже` : 'Этот день уже недоступен';
-  if (off >= DAYS_AHEAD) return 'Можно заказать только на ближайшие 7 дней';
+  if (off >= minDays + DAYS_AHEAD) return 'Можно заказать только на ближайшие 7 дней';
   if (!SLOTS.includes(slot)) return 'Выберите время самовывоза';
   if (!slotAvailable(slot, off, now)) return 'Это время уже прошло, выберите другое';
+  if (isBlocked(blocks, date, slot)) return 'На это время кондитерская не принимает заказы, выберите другое';
   return null;
 }
 
@@ -92,7 +109,11 @@ export function allowedWeight(cake, weight) {
 }
 
 export const money = (n) => `${Number(n).toLocaleString('ru-RU').replace(/\u00a0|\u202f/g, ' ')} ₸`;
-export const kg = (w) => `${String(w).replace('.', '.')} кг`;
+export const kg = (w) => `${String(Number(w)).replace('.', ',')} кг`;
+// «12 500 ₸ / кг» для весовых тортов, иначе просто цена
+export const unitPrice = (cake) => (cake.sold_by_weight ? `${money(cake.price)} / кг` : money(cake.price));
+// «1,5 кг × 12 500 ₸ = 18 750 ₸»
+export const calcLine = (perKg, weight) => `${kg(weight)} × ${money(perKg)} = ${money(Math.round(perKg * weight))}`;
 
 export function readyLabel(days) {
   if (!days) return 'В наличии';

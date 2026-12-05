@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { json, methodNotAllowed } from './_lib/env.js';
 import { authorize } from './_lib/request.js';
-import { supabaseStore } from './_lib/store.js';
+import { getStore } from './_lib/store.js';
 
 const MAX = 4 * 1024 * 1024; // у Vercel лимит тела запроса 4.5 МБ
 const TYPES = ['image/jpeg', 'image/png', 'image/webp'];
@@ -21,7 +21,7 @@ export async function POST(request) {
   if (buf.length > MAX) return json({ error: 'too_large', message: 'Фото больше 4 МБ' }, 413);
   const path = `${auth.user.id}/${randomUUID()}.jpg`;
   try {
-    await supabaseStore().uploadReference(path, buf, type);
+    await getStore().uploadReference(path, buf, type);
   } catch (e) {
     console.error('upload error', e.message);
     return json({ error: 'server', message: 'Не получилось загрузить фото' }, 500);

@@ -1,4 +1,8 @@
 import { createClient } from '@supabase/supabase-js';
+import { SHOP, PAYMENT } from '../../shared/config.js';
+
+// без Supabase (локальный `npm run dev` без ключей) данные живут в памяти процесса
+export const memoryMode = () => process.env.STORE === 'memory';
 
 export const json = (data, status = 200) =>
   new Response(JSON.stringify(data), { status, headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' } });
@@ -7,7 +11,7 @@ export const methodNotAllowed = (allow) => json({ error: 'method_not_allowed', a
 
 // понятная ошибка, если Аблайхан ещё не добавил секреты в Vercel
 export function missingEnv(names) {
-  const missing = names.filter((n) => !process.env[n]);
+  const missing = names.filter((n) => !process.env[n] && !(n === 'SUPABASE_SECRET_KEY' && memoryMode()));
   if (!missing.length) return null;
   return json(
     {
@@ -19,9 +23,23 @@ export function missingEnv(names) {
   );
 }
 
+const env = (name, fallback) => process.env[name] || fallback;
+
 export const shop = () => ({
-  address: process.env.SHOP_ADDRESS || 'Астана, ул. Кенесары 40',
-  phone: process.env.SHOP_PHONE || '+77000000000',
+  ...SHOP,
+  name: env('SHOP_NAME', SHOP.name),
+  city: env('SHOP_CITY', SHOP.city),
+  address: env('SHOP_ADDRESS', SHOP.address),
+  hours: env('SHOP_HOURS', SHOP.hours),
+  phone: env('SHOP_PHONE', SHOP.phone),
+  twoGisUrl: env('SHOP_2GIS_URL', SHOP.twoGisUrl),
+  logoUrl: env('SHOP_LOGO_URL', SHOP.logoUrl),
+});
+
+export const payment = () => ({
+  prepayPercent: Number(env('PREPAY_PERCENT', PAYMENT.prepayPercent)),
+  kaspiPhone: env('KASPI_PHONE', PAYMENT.kaspiPhone),
+  kaspiName: env('KASPI_NAME', PAYMENT.kaspiName),
 });
 
 export function appUrl() {

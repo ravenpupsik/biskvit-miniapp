@@ -1,142 +1,91 @@
 import { Bot, Composer, InlineKeyboard } from 'grammy';
-import { money, dayLabelFull, readyLabel } from '../../shared/rules.js';
-import { STATUS, adminText, adminKb, clientMessage } from './texts.js';
+import { randomUUID } from 'node:crypto';
+import { readyLabel } from '../../shared/rules.js';
+import { SHOP, PAYMENT, fullAddress } from '../../shared/config.js';
+import { registerOrders } from './bot-orders.js';
+import { registerCatalog } from './bot-catalog.js';
+import { registerSlots } from './bot-slots.js';
 
-// Бот без состояния: всё хранится в Supabase, поэтому работает на вебхуке в Vercel.
-export function createBot(token, { store, adminId, appUrl, shop, botConfig } = {}) {
+const STATE_TTL = 60 * 60 * 1000; // незавершённый диалог (/add, ввод цены) забывается через час
+
+// Бот на вебхуке без памяти между запросами: заявки, каталог и шаги диалогов хранятся в базе.
+export function createBot(token, { store, adminId, appUrl, shop = {}, payment = {}, botConfig, downloadFile, now } = {}) {
   const bot = new Bot(token, botConfig);
+  const S = { ...SHOP, ...shop };
+  const P = { ...PAYMENT, ...payment };
   const isAdmin = (ctx) => String(ctx.from?.id) === String(adminId);
-
   const openKb = () => (appUrl ? new InlineKeyboard().webApp('🎂 Открыть кондитерскую', appUrl) : undefined);
+
+  const download = downloadFile || (async (path) => {
+    const r = await fetch(`https://api.telegram.org/file/bot${token}/${path}`);
+    if (!r.ok) throw new Error(`Telegram file ${r.status}`);
+    return Buffer.from(await r.arrayBuffer());
+  });
+
+  const steps = {}; // обработчики ответов кондитера по шагам диалога: steps[state.step](ctx, state)
+  const deps = {
+    store, adminId, appUrl, S, P, isAdmin, openKb, steps, now,
+    onlyAdmin: (fn) => (ctx) => (isAdmin(ctx) ? fn(ctx) : ctx.answerCallbackQuery({ text: 'Нет доступа' })),
+    getState: async (ctx) => {
+      const st = await store.getState(ctx.chat.id);
+      return st && Date.now() - (st.at || 0) < STATE_TTL ? st : null;
+    },
+    setState: (ctx, state) => store.setState(ctx.chat.id, { ...state, at: Date.now() }),
+    clearState: (ctx) => store.setState(ctx.chat.id, null),
+    async savePhoto(ctx, fileId) {
+      const file = await ctx.api.getFile(fileId);
+      return store.uploadCakePhoto(`${randomUUID()}.jpg`, await download(file.file_path), 'image/jpeg');
+    },
+  };
 
   bot.command('start', async (ctx) => {
     const lines = [
-      'Здравствуйте! Это кондитерская «Бисквит» 🍰',
-      'Выберите торт в каталоге или опишите свой — кондитер свяжется с вами. Самовывоз: ' + shop.address + '.',
+      `Здравствуйте! Это кондитерская «${S.name}» 🍰`,
+      `Выберите торт в каталоге или опишите свой — кондитер свяжется с вами.`,
+      `Самовывоз: ${fullAddress(S)}, ${S.hours}.`,
     ];
-    if (isAdmin(ctx)) lines.push('', 'Для кондитера: /orders — заявки, /cakes — скрыть или показать торты.');
+    if (isAdmin(ctx))
+      lines.push(
+        '',
+        'Для кондитера:',
+        '/orders — заявки',
+        '/catalog — товары: цена, наличие, скрыть, удалить',
+        '/add — добавить товар',
+        '/slots — выходные и время самовывоза',
+        '/cancel — прервать текущий шаг'
+      );
     await ctx.reply(lines.join('\n'), { reply_markup: openKb() });
   });
 
   bot.command('myid', (ctx) => ctx.reply(`Твой ID: ${ctx.from.id}`));
 
-  const admin = new Composer();
-  const ACTIONS = {
-    acc: { from: 'new', to: 'accepted' },
-    rej: { from: 'new', to: 'rejected' },
-    rdy: { from: 'accepted', to: 'ready' },
-    done: { from: 'ready', to: 'done' },
-  };
-
-  async function refresh(ctx, o) {
-    const opts = { reply_markup: adminKb(o) };
-    try {
-      if (ctx.callbackQuery.message?.photo) await ctx.editMessageCaption({ caption: adminText(o), ...opts });
-      else await ctx.editMessageText(adminText(o), opts);
-    } catch {}
-  }
-
-  admin.callbackQuery(/^(acc|rej|rdy|done)_(\d+)$/, async (ctx) => {
-    if (!isAdmin(ctx)) return ctx.answerCallbackQuery({ text: 'Нет доступа' });
-    const act = ACTIONS[ctx.match[1]];
-    const id = Number(ctx.match[2]);
-    const updated = await store.transition(id, act.from, act.to);
-    if (!updated) {
-      const o = await store.getOrder(id);
-      if (!o) return ctx.answerCallbackQuery({ text: 'Заявка не найдена' });
-      await ctx.answerCallbackQuery({ text: `Статус уже: ${STATUS[o.status]?.ru || o.status}` });
-      return refresh(ctx, o);
-    }
-    await ctx.answerCallbackQuery({ text: `Статус: ${STATUS[updated.status].ru}` });
-    await refresh(ctx, updated);
-    const msg = clientMessage(updated, shop);
-    if (!msg) return;
-    try {
-      await ctx.api.sendMessage(updated.tg_user_id, msg.text, { reply_markup: msg.reply_markup });
-    } catch (e) {
-      await ctx.reply(`Клиенту не дошло уведомление (возможно, он заблокировал бота): ${e.description || e.message}`);
-    }
-  });
-
-  // --- /orders ---
-  const FILTERS = {
-    all: { label: 'Все', status: null },
-    new: { label: '🆕 Новые', status: 'new' },
-    acc: { label: '✅ Принятые', status: 'accepted' },
-    rdy: { label: '🎉 Готовые', status: 'ready' },
-    done: { label: '📦 Выданные', status: 'done' },
-    rej: { label: '❌ Отклонённые', status: 'rejected' },
-  };
-
-  async function ordersView(key) {
-    const k = FILTERS[key] ? key : 'all';
-    const f = FILTERS[k];
-    const list = await store.listOrders(f.status, 20);
-    const lines = list.map((o) => {
-      const what = o.type === 'custom' ? '🎨 на заказ' : o.cake_name;
-      return `${STATUS[o.status]?.icon || ''} №${o.id} · ${what} · ${o.name} · ${dayLabelFull(o.pickup_date)} ${o.pickup_slot}`;
-    });
-    const text = `📋 Заявки: ${f.label} (последние ${list.length})\n\n${lines.join('\n') || 'Пока пусто'}`;
-    const kb = new InlineKeyboard();
-    Object.entries(FILTERS).forEach(([key2, v], i) => {
-      kb.text(key2 === k ? `• ${v.label}` : v.label, `of_${key2}`);
-      if (i % 3 === 2) kb.row();
-    });
-    return { text, kb };
-  }
-
-  admin.command('orders', async (ctx) => {
+  const h = new Composer();
+  h.command('cancel', async (ctx) => {
     if (!isAdmin(ctx)) return;
-    const v = await ordersView('all');
-    await ctx.reply(v.text, { reply_markup: v.kb });
+    await deps.clearState(ctx);
+    await ctx.reply('Отменено.');
   });
+  registerOrders(h, deps);
+  registerCatalog(h, deps);
+  registerSlots(h, deps);
 
-  admin.callbackQuery(/^of_(\w+)$/, async (ctx) => {
-    if (!isAdmin(ctx)) return ctx.answerCallbackQuery({ text: 'Нет доступа' });
-    await ctx.answerCallbackQuery();
-    const v = await ordersView(ctx.match[1]);
-    try {
-      await ctx.editMessageText(v.text, { reply_markup: v.kb });
-    } catch {}
+  // ответ кондитера на текущий шаг диалога (текст или фото)
+  h.on('message', async (ctx, next) => {
+    if (!isAdmin(ctx) || ctx.message.text?.startsWith('/')) return next();
+    const st = await deps.getState(ctx);
+    const step = st && steps[st.step];
+    return step ? step(ctx, st) : next();
   });
+  bot.use(h);
 
-  // --- /cakes ---
-  const CAKES_TEXT = 'Торты в каталоге. Нажми, чтобы скрыть или показать:\n👁 виден клиентам · 🙈 скрыт\n\nНовый торт добавляется в таблице cakes в Supabase.';
-  async function cakesKb() {
-    const kb = new InlineKeyboard();
-    for (const c of await store.listCakes()) {
-      const p = c.sold_by_weight ? `${money(c.price)}/кг` : money(c.price);
-      kb.text(`${c.hidden ? '🙈' : '👁'} ${c.name} · ${p}`, `tg_${c.id}`).row();
-    }
-    return kb;
-  }
-
-  admin.command('cakes', async (ctx) => {
-    if (!isAdmin(ctx)) return;
-    const kb = await cakesKb();
-    if (!kb.inline_keyboard.length) return ctx.reply('Тортов пока нет. Добавь их в таблицу cakes в Supabase.');
-    await ctx.reply(CAKES_TEXT, { reply_markup: kb });
-  });
-
-  admin.callbackQuery(/^tg_(\d+)$/, async (ctx) => {
-    if (!isAdmin(ctx)) return ctx.answerCallbackQuery({ text: 'Нет доступа' });
-    const cake = await store.toggleCake(Number(ctx.match[1]));
-    if (!cake) return ctx.answerCallbackQuery({ text: 'Торт не найден' });
-    await ctx.answerCallbackQuery({ text: cake.hidden ? `«${cake.name}» скрыт` : `«${cake.name}» снова в каталоге` });
-    try {
-      await ctx.editMessageReplyMarkup({ reply_markup: await cakesKb() });
-    } catch {}
-  });
-
-  bot.use(admin);
+  // контакт, которым клиент поделился из мини-аппа, — номер уже подставлен в форму
+  bot.on('message:contact', () => {});
 
   // старые или неизвестные кнопки
   bot.on('callback_query:data', (ctx) => ctx.answerCallbackQuery({ text: 'Эта кнопка уже неактуальна. Начните заново: /start' }));
 
   // любые другие сообщения: подсказка, где магазин
-  bot.on('message', (ctx) =>
-    ctx.reply('Заказать торт можно в мини-приложении 👇', { reply_markup: openKb() })
-  );
+  bot.on('message', (ctx) => ctx.reply('Заказать торт можно в мини-приложении 👇', { reply_markup: openKb() }));
 
   bot.catch((err) => {
     const e = err.error;

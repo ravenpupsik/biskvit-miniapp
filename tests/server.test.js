@@ -81,6 +81,9 @@ describe('заявка: проверка на сервере', () => {
     expect(store.orders[0].admin_message_id).toBe(101);
     expect(client.method).toBe('sendMessage');
     expect(client.payload.chat_id).toBe(555);
+    expect(client.payload.text).toMatch(/Астана, ул\. Кенесары 40/);
+    expect(client.payload.text).toMatch(/Чт 12\.11, 12:00–14:00/);
+    expect(client.payload.reply_markup.inline_keyboard[0][0].url).toMatch(/2gis\.kz/);
     expect(order.id).toBe(1);
   });
 });
